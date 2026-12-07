@@ -48,6 +48,7 @@ simple_logger = "4.1.0"
 [lib]
 name = "rv64emu"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
 
 [[example]]
 name = "simple_system"

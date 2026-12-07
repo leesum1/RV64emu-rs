@@ -6,16 +6,20 @@ use hashbrown::HashMap;
 use crate::{
     config::Config,
     rv64core::csr_regs_define::{
-        CommonCSR, Counter, Csr, CsrEnum, Medeleg, MedelegIn, Mideleg, MidelegIn, Misa,
-        ReadOnlyCSR, Satp, SatpIn, Xcause, XcauseIn, Xie, XieIn, Xip, XipIn, Xstatus, XstatusIn,
-        Xtvec, XtvecIn,
+        CommonCSR, Counter, Csr, CsrEnum, Medeleg, MedelegIn, Mideleg, MidelegIn, Misa, PMPaddr,
+        PMPcfgShared, ReadOnlyCSR, Satp, SatpIn, Xcause, XcauseIn, Xie, XieIn, Xip, XipIn, Xstatus,
+        XstatusIn, Xtvec, XtvecIn,
     },
     rv64core::inst::inst_base::{
         AccessType, PrivilegeLevels, CSR_CYCLE, CSR_INSTRET, CSR_MARCHID, CSR_MCAUSE,
         CSR_MCOUNTEREN, CSR_MCYCLE, CSR_MEDELEG, CSR_MEPC, CSR_MHARTID, CSR_MIDELEG, CSR_MIE,
         CSR_MIMPID, CSR_MINSTRET, CSR_MIP, CSR_MISA, CSR_MSCRATCH, CSR_MSTATUS, CSR_MTVAL,
-        CSR_MTVEC, CSR_MVENDORID, CSR_SATP, CSR_SCAUSE, CSR_SCOUNTEREN, CSR_SEPC, CSR_SIE, CSR_SIP,
-        CSR_SSCRATCH, CSR_SSTATUS, CSR_STVAL, CSR_STVEC, CSR_TIME, CSR_TSELECT, MASK_ALL,
+        CSR_MTVEC, CSR_MVENDORID, CSR_MCOUNTINHIBIT, CSR_PMPADDR0, CSR_PMPADDR1, CSR_PMPADDR10,
+        CSR_PMPADDR11, CSR_PMPADDR12, CSR_PMPADDR13, CSR_PMPADDR14, CSR_PMPADDR15, CSR_PMPADDR2,
+        CSR_PMPADDR3, CSR_PMPADDR4, CSR_PMPADDR5, CSR_PMPADDR6, CSR_PMPADDR7, CSR_PMPADDR8,
+        CSR_PMPADDR9, CSR_PMPCFG0, CSR_PMPCFG2, CSR_SATP, CSR_SCAUSE, CSR_SCOUNTEREN, CSR_SEPC,
+        CSR_SIE, CSR_SIP, CSR_SSCRATCH, CSR_SSTATUS, CSR_STVAL, CSR_STVEC,
+        CSR_TIME, CSR_TSELECT, MASK_ALL,
     },
     rv64core::traptype::TrapType,
     tools::RcCell,
@@ -50,6 +54,10 @@ pub struct CsrRegs {
     // debug mode
     pub dcsr: RcCell<DcsrIn>,
     pub dpc: RcCell<u64>,
+
+    // pmp CSRs (placeholder, matching FishCore G=1)
+    pub pmpcfg: [RcCell<u64>; 2],
+    pub pmpaddr: [RcCell<u64>; 16],
 }
 
 impl CsrRegs {
@@ -86,6 +94,12 @@ impl CsrRegs {
         self.dcsr
             .set(DcsrIn::new().with_debugver(4).with_mprven(true));
         self.dpc.set(0);
+        for cfg in &self.pmpcfg {
+            cfg.set(0);
+        }
+        for addr in &self.pmpaddr {
+            addr.set(0);
+        }
     }
 
     pub fn new(hart_id: usize, config: Rc<Config>) -> Self {
@@ -241,12 +255,15 @@ impl CsrRegs {
         let dscratch0 = CommonCSR::new_noshare(0);
         let dscratch1 = CommonCSR::new_noshare(0);
 
-        // not support hardware trigger now
-        let tselect = ReadOnlyCSR(0);
+        // not support hardware trigger now (tselect hard-wired to all-1s like FishCore;
+        // tcontrol is unimplemented and traps as illegal instruction like FishCore)
+        let tselect = ReadOnlyCSR(u64::MAX);
         let tdata1 = ReadOnlyCSR(0);
         let tdata2 = ReadOnlyCSR(0);
         let tdata3 = ReadOnlyCSR(0);
         let tinfo = ReadOnlyCSR(0);
+
+        let mcountinhibit = CommonCSR::new_noshare(0);
 
 
         let mut csr_map: HashMap<u64, CsrEnum> = HashMap::new();
@@ -283,6 +300,7 @@ impl CsrRegs {
         csr_map.insert(CSR_INSTRET.into(), instret.into());
         csr_map.insert(CSR_MCOUNTEREN.into(), mcounteren.into());
         csr_map.insert(CSR_SCOUNTEREN.into(), scounteren.into());
+        csr_map.insert(CSR_MCOUNTINHIBIT.into(), mcountinhibit.into());
         csr_map.insert(CSR_TSELECT.into(), tselect.into());
 
         // debug mode
@@ -290,6 +308,50 @@ impl CsrRegs {
         csr_map.insert(CSR_DPC.into(), dpc.into());
         csr_map.insert(CSR_DSCRATCH0.into(), dscratch0.into());
         csr_map.insert(CSR_DSCRATCH1.into(), dscratch1.into());
+
+        // pmp CSRs: pmpcfg0/2 and pmpaddr0..15 (matching FishCore RV64 G=1)
+        let pmpcfg_shares: [RcCell<u64>; 2] = [Rc::new(Cell::new(0)), Rc::new(Cell::new(0))];
+        let pmpaddr_shares: [RcCell<u64>; 16] = core::array::from_fn(|_| Rc::new(Cell::new(0)));
+
+        csr_map.insert(
+            CSR_PMPCFG0.into(),
+            PMPcfgShared::new(pmpcfg_shares[0].clone()).into(),
+        );
+        csr_map.insert(
+            CSR_PMPCFG2.into(),
+            PMPcfgShared::new(pmpcfg_shares[1].clone()).into(),
+        );
+        let pmpaddr_ids = [
+            CSR_PMPADDR0,
+            CSR_PMPADDR1,
+            CSR_PMPADDR2,
+            CSR_PMPADDR3,
+            CSR_PMPADDR4,
+            CSR_PMPADDR5,
+            CSR_PMPADDR6,
+            CSR_PMPADDR7,
+            CSR_PMPADDR8,
+            CSR_PMPADDR9,
+            CSR_PMPADDR10,
+            CSR_PMPADDR11,
+            CSR_PMPADDR12,
+            CSR_PMPADDR13,
+            CSR_PMPADDR14,
+            CSR_PMPADDR15,
+        ];
+        for (idx, &csr_id) in pmpaddr_ids.iter().enumerate() {
+            let cfg_idx = idx / 8;
+            let cfg_byte_idx = idx % 8;
+            csr_map.insert(
+                csr_id.into(),
+                PMPaddr::new(
+                    pmpaddr_shares[idx].clone(),
+                    pmpcfg_shares[cfg_idx].clone(),
+                    cfg_byte_idx,
+                )
+                .into(),
+            );
+        }
 
         Self {
             config,
@@ -313,6 +375,8 @@ impl CsrRegs {
             stvec: stvec_share,
             dcsr: dcsr_share,
             dpc: dpc_share,
+            pmpcfg: pmpcfg_shares,
+            pmpaddr: pmpaddr_shares,
         }
     }
 

@@ -26,6 +26,7 @@ pub enum CsrEnum {
     Menvcfg,
     Mseccfg,
     PMPcfg,
+    PMPcfgShared,
     PMPaddr,
     Satp,
     Counter,
@@ -639,22 +640,90 @@ pub struct PMPcfg {
 }
 
 impl Csr for PMPcfg {
+    fn write(&mut self, data: u64) {
+        let mut new_cfg: u64 = 0;
+        for i in 0..8 {
+            let old_byte = ((self.0 >> (8 * i)) & 0xff) as u8;
+            let new_byte = ((data >> (8 * i)) & 0xff) as u8;
+            let a_off = (old_byte & 0x18) == 0;
+            // Match FishCore CSRRegs.scala pmpcfg_write:
+            // when A == OFF, keep R/W/X/L from old_byte while A remains writable
+            let eff_byte = if a_off {
+                (old_byte & 0xe7) | (new_byte & 0x18)
+            } else {
+                new_byte
+            };
+            new_cfg |= (eff_byte as u64) << (8 * i);
+        }
+        self.0 = new_cfg;
+    }
+
     fn read_raw(&self) -> u64 {
         self.0
     }
 }
 
-#[bitfield(u64)]
 pub struct PMPaddr {
-    #[bits(54)]
-    pub address_55_2: u64,
-    #[bits(10)]
-    _pad: u32,
+    addr: RcCell<u64>,
+    cfg: RcCell<u64>,
+    cfg_byte_idx: usize,
+}
+
+impl PMPaddr {
+    pub fn new(addr: RcCell<u64>, cfg: RcCell<u64>, cfg_byte_idx: usize) -> Self {
+        Self {
+            addr,
+            cfg,
+            cfg_byte_idx,
+        }
+    }
 }
 
 impl Csr for PMPaddr {
+    fn write(&mut self, data: u64) {
+        // RV64 pmpaddr is 64-bit, top bit (bit 63) is WARL 0 (54-bit PA[55:2] => bits [53:0],
+        // FishCore uses 63-bit ADDR_MASK = (1 << 63) - 1)
+        const ADDR_MASK: u64 = (1_u64 << 63) - 1;
+        self.addr.set(data & ADDR_MASK);
+    }
+
     fn read_raw(&self) -> u64 {
-        self.0
+        const ADDR_MASK: u64 = (1_u64 << 63) - 1;
+        let val = self.addr.get() & ADDR_MASK;
+        val
+    }
+}
+
+pub struct PMPcfgShared {
+    cfg: RcCell<u64>,
+}
+
+impl PMPcfgShared {
+    pub fn new(cfg: RcCell<u64>) -> Self {
+        Self { cfg }
+    }
+}
+
+impl Csr for PMPcfgShared {
+    fn write(&mut self, data: u64) {
+        let old = self.cfg.get();
+        let mut new_cfg: u64 = 0;
+        for i in 0..8 {
+            let old_byte = ((old >> (8 * i)) & 0xff) as u8;
+            let new_byte = ((data >> (8 * i)) & 0xff) as u8;
+            let a_off = (old_byte & 0x18) == 0;
+            let eff_byte = if a_off {
+                (old_byte & 0xe7) | (new_byte & 0x18)
+            } else {
+                new_byte
+            };
+            new_cfg |= (eff_byte as u64) << (8 * i);
+        }
+        self.cfg.set(new_cfg);
+    }
+
+    fn read_raw(&self) -> u64 {
+        self.cfg.get()
     }
 }
 
